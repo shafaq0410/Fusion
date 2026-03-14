@@ -1,27 +1,33 @@
 
-from django.shortcuts import render
+from django.shortcuts import render, get_object_or_404, redirect
 from django.contrib import messages
-from django.shortcuts import render, get_object_or_404, redirect,render
-
-from applications.globals.models import ExtraInfo, HoldsDesignation, Designation
-from django.core import serializers
-from django.template.defaulttags import csrf_token
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.contrib.auth.decorators import login_required
 from django.db import IntegrityError
-from django.core import serializers
 from django.contrib.auth.models import User
-from timeit import default_timer as time
-from notification.views import office_module_notif,file_tracking_notif
-from django.http import JsonResponse
-from django.views.decorators.csrf import csrf_exempt
-from .models import LeaveFormTable,BonafideFormTableUpdated,GraduateSeminarFormTable,AssistantshipClaimFormStatusUpd,LeavePG,NoDues
-from django.shortcuts import render, get_object_or_404
 from datetime import date
-from applications.filetracking.models import *
-from applications.filetracking.sdk.methods import *
 
+from applications.globals.models import ExtraInfo, HoldsDesignation, Designation
+from applications.filetracking.models import File
+from applications.filetracking.sdk.methods import create_file, view_inbox
 from notification.views import otheracademic_notif
+
+from .models import (
+    LeaveFormTable, BonafideFormTableUpdated, GraduateSeminarFormTable,
+    AssistantshipClaimFormStatusUpd, LeavePG, NoDues,
+)
+from .constants import (
+    NOTIF_UG_LEAVE_HOD, NOTIF_UG_LEAVE_HOD_APPROVE,
+    NOTIF_PG_LEAVE_TA, NOTIF_PG_LEAVE_TA_APPROVE,
+    NOTIF_PG_LEAVE_THESIS, NOTIF_PG_LEAVE_HOD,
+    NOTIF_BONAFIDE, NOTIF_BONAFIDE_ACCEPT,
+    NOTIF_HOSTEL_NODUES, NOTIF_BANK_NODUES, NOTIF_BTP_NODUES,
+    NOTIF_CSE_NODUES, NOTIF_DESIGN_NODUES, NOTIF_ACAD_NODUES,
+    NOTIF_ECE_NODUES, NOTIF_LIBRARY_NODUES, NOTIF_ME_NODUES,
+    NOTIF_MESS_NODUES, NOTIF_PHYSICS_NODUES, NOTIF_DISCIPLINE_NODUES,
+    NOTIF_NODUES_APPROVE, NOTIF_NODUES_STATUS, ACTOR_STUDENT,
+)
+from .services import submit_ug_leave_service, submit_pg_leave_service, submit_bonafide_service
 
 
 
@@ -55,63 +61,19 @@ def leaveform(request):
     return render(request, 'otheracademic/leaveform.html')
 
 
-@csrf_exempt  # Exempt CSRF verification for this view
 @login_required
 def leave_form_submit(request):
     """
-    View function for submitting a leave form.
-
-    Description:
-        This function handles form submission for leave requests, processes the data, and saves it to the database.
-        It also notifies the relevant authority about the new leave application.
+    View function for submitting a UG leave form.
+    Business logic is delegated to submit_ug_leave_service() (S1, V1, R1).
     """
     if request.method == 'POST':
-        # Extract data from the request
-        data = request.POST
         file = request.FILES.get('related_document')
-        hodname = data.get('hod_credential')
-        
-        # Create a new LeaveFormTable instance and save it to the database
-        leave = LeaveFormTable.objects.create(
-            student_name=request.user.first_name+request.user.last_name,
-            roll_no=request.user.extrainfo,
-            date_from=data.get('date_from'),
-            date_to=data.get('date_to'),
-            leave_type=data.get('leave_type'),
-            upload_file=file,
-            address=data.get('address'),
-            purpose=data.get('purpose'),
-            date_of_application=date.today(),
-            approved=False,  # Initially not approved
-            rejected=False,  # Initially not rejected
-            hod=data.get('hod_credential')
-        )
-        
-        leave_hod = User.objects.get(username=hodname)
-        receiver_value = User.objects.get(username=request.user.username)
-        receiver_value_designation = HoldsDesignation.objects.filter(user=receiver_value)
-        lis = list(receiver_value_designation)
-        obj = lis[0].designation
-
-    
-        
-        file_id = create_file(
-            uploader=request.user.username,
-            uploader_designation=obj,
-            receiver=leave_hod,
-            receiver_designation="student",
-            src_module="otheracademic",
-            src_object_id=leave.id,
-            file_extra_JSON={"value": 2},
-            attached_file=None,
-            subject='ug_leave'
-        )
-       
-        message = "A new leave application"
-        otheracademic_notif(request.user, leave_hod, 'ug_leave_hod', leave.id, 'student', message)
-        if leave:
+        try:
+            submit_ug_leave_service(request.user, request.POST, file)
             messages.success(request, "You successfully submitted your form")
-            
+        except User.DoesNotExist:
+            messages.error(request, "HOD user not found. Please check the credential.")
         return HttpResponseRedirect('/otheracademic/leaveform')
 
 
@@ -175,7 +137,7 @@ def approve_leave(request, leave_id):
     messages.success(request, "Successfully Approved")
     leave_receive = User.objects.get(username=leave_entry.roll_no_id)
     message='Leave Application Status approve/rejected'
-    otheracademic_notif(request.user,leave_receive, 'ug_leave_hod_approve', leave_entry.id, 'student', message)
+    otheracademic_notif(request.user, leave_receive, NOTIF_UG_LEAVE_HOD_APPROVE, leave_entry.id, ACTOR_STUDENT, message)
     
     
 
@@ -198,7 +160,7 @@ def reject_leave(request, leave_id):
     messages.success(request, "Successfully Rejected")
     leave_receive = User.objects.get(username=leave_entry.roll_no_id)
     message='Leave Application Status approve/rejected'
-    otheracademic_notif(request.user,leave_receive, 'ug_leave_hod_approve', leave_entry.id, 'student', message)
+    otheracademic_notif(request.user, leave_receive, NOTIF_UG_LEAVE_HOD_APPROVE, leave_entry.id, ACTOR_STUDENT, message)
     
     return redirect('/otheracademic/leaveApproveForm')
 
@@ -225,73 +187,16 @@ def leavePG(request):
 
 def leavePgSubmit(request):
     """
-    View function for submitting a leave form by postgraduate students.
-
-    Description:
-        This function handles form submission for leave requests by postgraduate students.
-        It processes the data, saves it to the database, notifies the TA supervisor about the new leave application,
-        and redirects the user to the leave form page.
-
-        -In this function  hod is charfield ,basically it ask the credential in charfied but by using user.get.object() it return the foreign key of hod and after that we can proceed furthur.
-        this is used to  overcome the problem of database data
+    View function for submitting a PG leave form.
+    Business logic is delegated to submit_pg_leave_service() (S1, V2, R1).
     """
     if request.method == 'POST':
-        data = request.POST
         file = request.FILES.get('related_document')
-        hodname = data.get('hod_credential')
-        ta = data.get('ta_supervisor')
-        thesis = data.get('thesis_credential')
-        
-        leave = LeavePG.objects.create(
-            student_name=request.user.first_name+request.user.last_name,
-            roll_no=request.user.extrainfo,
-            programme=request.user.extrainfo.student.programme,
-            discipline=request.user.extrainfo.department,
-            Semester=data.get('Semester'),
-            date_from=data.get('date_from'),
-            date_to=data.get('date_to'),
-            date_of_application=date.today(),
-            upload_file=file,
-            address=data.get('address'),
-            purpose=data.get('purpose'),
-            leave_type=data.get('leave_type'),
-            ta_supervisor=data.get('ta_supervisor'),
-            mobile_no=data.get('mobile_no'),
-            parent_mobile_no=data.get('parent_mobile_no'),
-            alt_mobile_no=data.get('alt_mobile_no'),
-            ta_approved=False,
-            ta_rejected=False,
-            thesis_approved=False,
-            thesis_rejected=False,
-            hod_approved=False,
-            hod_rejected=False,
-            hod=hodname,
-            thesis_supervisor = thesis,
-        )
-    
-        tasupervisor = User.objects.get(username=ta)
-        receiver_value = User.objects.get(username=request.user.username)
-        receiver_value_designation = HoldsDesignation.objects.filter(user=receiver_value)
-        lis = list(receiver_value_designation)
-        obj = lis[0].designation
-        
-        file_id = create_file(
-            uploader=request.user.username,
-            uploader_designation=obj,
-            receiver=tasupervisor,
-            receiver_designation="student",
-            src_module="otheracademic",
-            src_object_id=leave.id,
-            file_extra_JSON={"value": 2},
-            attached_file=None,
-            subject='pg_leave'
-        )
-        
-        message = "A new leave application"
-        otheracademic_notif(request.user, tasupervisor,'pg_leave_ta', leave.id, 'student', message)
-        if leave:
+        try:
+            submit_pg_leave_service(request.user, request.POST, file)
             messages.success(request, "You have successfully submitted your form")
-            
+        except User.DoesNotExist:
+            messages.error(request, "Supervisor or HOD user not found. Please check the credentials.")
         return HttpResponseRedirect('/otheracademic/leavePG')
 
 
@@ -322,7 +227,7 @@ def approve_leave_ta(request, leave_id):
     leave_entry.save()
     leave_receive = User.objects.get(username=leave_entry.roll_no_id)
     message='Leave Application Status approve/rejected'
-    otheracademic_notif(request.user,leave_receive, 'pg_leave_ta_approve', leave_entry.id, 'student', message)
+    otheracademic_notif(request.user, leave_receive, NOTIF_PG_LEAVE_TA_APPROVE, leave_entry.id, ACTOR_STUDENT, message)
 
     
     
@@ -346,7 +251,7 @@ def approve_leave_ta(request, leave_id):
    
     message = "A new leave application forwarded of PG student"
     thesis_user = User.objects.get(username=leave_entry.thesis_supervisor)
-    otheracademic_notif(request.user, thesis_user, 'pg_leave_thesis', leave_id, 'student', message)
+    otheracademic_notif(request.user, thesis_user, NOTIF_PG_LEAVE_THESIS, leave_id, ACTOR_STUDENT, message)
    
 
     return redirect('/otheracademic/leaveApproveTA')  # Redirect to appropriate page after approval
@@ -364,7 +269,7 @@ def reject_leave_ta(request, leave_id):
     leave_entry.save()
     leave_receive = User.objects.get(username=leave_entry.roll_no_id)
     message='Leave Application Status approve/rejected'
-    otheracademic_notif(request.user,leave_receive, 'pg_leave_ta_approve', leave_entry.id, 'student', message)
+    otheracademic_notif(request.user, leave_receive, NOTIF_PG_LEAVE_TA_APPROVE, leave_entry.id, ACTOR_STUDENT, message)
    
 
     return redirect('/otheracademic/leaveApproveTA')  # Redirect to appropriate page after rejection
@@ -397,7 +302,7 @@ def approve_leave_thesis(request, leave_id):
 
     leave_receive = User.objects.get(username=leave_entry.roll_no_id)
     message='Leave Application Status approve/rejected'
-    otheracademic_notif(request.user,leave_receive, 'pg_leave_ta_approve', leave_entry.id, 'student', message)
+    otheracademic_notif(request.user, leave_receive, NOTIF_PG_LEAVE_TA_APPROVE, leave_entry.id, ACTOR_STUDENT, message)
 
     
     receiver_value = User.objects.get(username=request.user.username)
@@ -419,7 +324,7 @@ def approve_leave_thesis(request, leave_id):
     )
     message = "A new leave application"
     hod_user = User.objects.get(username=leave_entry.hod)
-    otheracademic_notif(request.user, hod_user, 'pg_leave_hod', leave_id, 'student', message)
+    otheracademic_notif(request.user, hod_user, NOTIF_PG_LEAVE_HOD, leave_id, ACTOR_STUDENT, message)
    
 
     return redirect('/otheracademic/leaveApproveThesis')  # Redirect to appropriate page after approval
@@ -470,7 +375,7 @@ def approve_leave_hod(request, leave_id):
     leave_entry.save()
     leave_receive = User.objects.get(username=leave_entry.roll_no_id)
     message='Leave Application Status approve/rejected'
-    otheracademic_notif(request.user,leave_receive, 'pg_leave_ta_approve', leave_entry.id, 'student', message)
+    otheracademic_notif(request.user, leave_receive, NOTIF_PG_LEAVE_TA_APPROVE, leave_entry.id, ACTOR_STUDENT, message)
 
    
     return redirect('/otheracademic/leaveApproveHOD')  # Redirect to appropriate page after approval
@@ -598,38 +503,12 @@ def bonafide(request):
 
 def bonafide_form_submit(request):
     """
-    Bonafide form submitted to acadadmin
+    Bonafide form submitted to acadadmin.
+    Business logic delegated to submit_bonafide_service() (S1, R5).
     """
     if request.method == 'POST':
-        # Extract data from the request
-        data = request.POST
-        file = request.FILES.get('related_document')
-
-        
-            # Create a new LeaveFormTable instance and save it to the database
-        bonafide=BonafideFormTableUpdated.objects.create(
-                student_names=request.user.first_name+request.user.last_name,
-                roll_nos=request.user.extrainfo,
-                branch_types = data.get('branch'),
-                semester_types = data.get('semester'),
-                purposes = data.get('purpose'),
-                date_of_applications = data.get('date_of_application'),
-                approve=False,  # Initially not approved
-                reject=False,  # Initially not rejected
-                download_file = "not available",
-            )
-        messages.success(request,'form submitted successfully')
-        bonafide.save()
-        acad_admin_des_id = Designation.objects.get(name="acadadmin")        
-        user_ids = HoldsDesignation.objects.filter(designation_id=acad_admin_des_id.id).values_list('user_id', flat=True) 
-        # print(user_ids)  
-        # print(user_ids[0]) 
-        # acad_admins = ExtraInfo.objects.get(user_id=user_ids[0])
-        # # print(acad_admins)
-        # user=ExtraInfo.objects.get(pk=acad_admins.id)
-        bonafide_receiver = User.objects.get(id=user_ids[0])
-        message='A Bonafide applicationn received'
-        otheracademic_notif(request.user,bonafide_receiver, 'bonafide', 1, 'student', message)
+        submit_bonafide_service(request.user, request.POST)
+        messages.success(request, 'Form submitted successfully')
         return HttpResponseRedirect('/otheracademic/bonafide')
 
 
@@ -658,7 +537,7 @@ def approve_bonafide(request, leave_id):
     leave_entry.save()
     bonafide_aceptor = User.objects.get(username=leave_entry.roll_nos_id)
     message='A Bonafide uploaded'
-    otheracademic_notif(request.user,bonafide_aceptor, 'bonafide_accept', 1, 'student', message)
+    otheracademic_notif(request.user, bonafide_aceptor, NOTIF_BONAFIDE_ACCEPT, 1, ACTOR_STUDENT, message)
     return redirect('/otheracademic/bonafideApproveForm')  # Redirect to appropriate page after approval
 
 def reject_bonafide(request, leave_id):
@@ -670,7 +549,7 @@ def reject_bonafide(request, leave_id):
     leave_entry.save()
     bonafide_aceptor = User.objects.get(username=leave_entry.roll_no_id)
     message='A Bonafide rejected'
-    otheracademic_notif(request.user,bonafide_aceptor, 'bonafide_accept', 1, 'student', message)
+    otheracademic_notif(request.user, bonafide_aceptor, NOTIF_BONAFIDE_ACCEPT, 1, ACTOR_STUDENT, message)
     return redirect('/otheracademic/bonafideApproveForm')  # Redirect to appropriate page after rejection
 
 def bonafideStatus(request):
@@ -721,10 +600,9 @@ def PG_page(request):
 
 
 def nodues_status(request):
-    form_data = NoDues.objects.all()
+    form_data = NoDues.objects.filter(roll_no=request.user.extrainfo)
     roll_no = request.user.username
-    print(form_data)
-    return render(request, 'otheracademic/nodues_status.html',{'form_data' : form_data, 'roll_no' : roll_no })
+    return render(request, 'otheracademic/nodues_status.html', {'form_data': form_data, 'roll_no': roll_no})
 
 
 def noduesStatus_acad(request):
@@ -765,7 +643,6 @@ def update_dues_status(request):
 
 
 
-@csrf_exempt  # Exempt CSRF verification for this view
 def submit_nodues_form(request):
 
     """
@@ -1933,7 +1810,6 @@ def assistantship_form_submission(request):
     # comp_id=y.id
     if request.method == 'POST':
         # Retrieve form data
-        print(request.POST)
         student_name = request.POST.get('student_name')
         roll_no = request.POST.get('roll_no')
         discipline = request.POST.get('discipline')
@@ -1983,8 +1859,6 @@ def assistantship_form_submission(request):
         user_details=User.objects.get(id=y.user_id)
         des=HoldsDesignation.objects.filter(user=user_details).all()
         file_id = create_file(uploader = request.user.username, uploader_designation=des[0].designation, receiver =ta_supervisor, receiver_designation = "student", src_module = "otheracademic", src_object_id = assistant.id, file_extra_JSON = {"value": 2}, attached_file = None,subject="assistantship")
-        print(request.user)
-        print(file_id)
         message="A new assistantship application raised"
         otheracademic_notif(request.user,ta_supervisor_id ,'ast_ta',assistant.id,"student",message)
         # if date_from>=date_to:
@@ -2032,7 +1906,6 @@ def assistantship_thesis(request):
 def assistantship_hod(request):
     # Retrieve data from the database
     inbox = view_inbox(username=request.user.username, designation="student", src_module="otheracademic")
-    print(inbox)
     assistantship_ids = [msg['src_object_id'] for msg in inbox if msg['subject'] == 'assistantship']
     
     # Filter form_data queryset based on the ids found
@@ -2073,7 +1946,6 @@ def assistanship_ta_approve(request, ass_id):
     leave_entry = get_object_or_404(AssistantshipClaimFormStatusUpd, id=ass_id)
 
     # Access the thesis_supervisor attribute of leave_entry
-    print(leave_entry.thesis_supervisor)
     thesis_supervisor_user = User.objects.get(username=leave_entry.thesis_supervisor)
 
     # Update TA_approved field to True
@@ -2083,7 +1955,6 @@ def assistanship_ta_approve(request, ass_id):
     message='Assistanstship Claim form status'
     otheracademic_notif(request.user,leave_receive, 'ast_ta_accept', leave_entry.id, 'student', message)
     ass_id_from_inbox = find_id_from_inbox(inbox, ass_id)
-    print(ass_id_from_inbox)
     a=get_object_or_404(User,username=request.user.username)
     y=ExtraInfo.objects.all().select_related('user','department').filter(user=a).first()
     user_details=User.objects.get(id=y.user_id)
@@ -2117,7 +1988,6 @@ def assistanship_thesis_approve(request, ass_id):
     leave_entry = get_object_or_404(AssistantshipClaimFormStatusUpd, id=ass_id)
 
     # Access the thesis_supervisor attribute of leave_entry
-    print(leave_entry.thesis_supervisor)
     csehod_user = User.objects.get(username=leave_entry.hod)
 
     # Update TA_approved field to True
@@ -2207,7 +2077,6 @@ def assistanship_hod_reject(request, ass_id):
 
 def assistantship_acad_approveform(request):
     inbox = view_inbox(username=request.user.username, designation="student", src_module="otheracademic")
-    print(inbox)
     assistantship_ids = [msg['src_object_id'] for msg in inbox if msg['subject'] == 'assistantship']
     
     # Filter form_data queryset based on the ids found

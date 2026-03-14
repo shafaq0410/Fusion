@@ -8,7 +8,27 @@ from applications.academic_information.models import Student
 from django.core.exceptions import ValidationError
 
 
-class LeaveFormTable(models.Model):
+class AbstractBaseLeaveModel(models.Model):
+    """
+    Abstract base model that captures the 8 fields shared between
+    LeaveFormTable and LeavePG, eliminating schema duplication (R6).
+    """
+    student_name = models.CharField(max_length=100)
+    roll_no = models.ForeignKey(
+        'globals.ExtraInfo', on_delete=models.CASCADE
+    )
+    date_from = models.DateField()
+    date_to = models.DateField()
+    date_of_application = models.DateField()
+    upload_file = models.FileField(blank=True)
+    address = models.CharField(max_length=100)
+    purpose = models.TextField()
+
+    class Meta:
+        abstract = True
+
+
+class LeaveFormTable(AbstractBaseLeaveModel):
     """
     Records information related to student leave requests.
 
@@ -26,55 +46,32 @@ class LeaveFormTable(models.Model):
     )
     
 
-    student_name = models.CharField(max_length=100)
-    roll_no = models.ForeignKey(ExtraInfo, on_delete=models.CASCADE)
-    date_from = models.DateField()
-    date_to = models.DateField()
-    date_of_application = models.DateField()
-    upload_file = models.FileField(blank=True)
-    address = models.CharField(max_length=100)
-    purpose = models.TextField()
+
     leave_type = models.CharField(max_length=20, choices=LEAVE_TYPES)
     approved = models.BooleanField()
     rejected = models.BooleanField()
-    hod= models.CharField(max_length=100)
+    hod = models.CharField(max_length=100)
 
     class Meta:
         db_table='LeaveFormTable'
         
 
-class LeavePG(models.Model):
+class LeavePG(AbstractBaseLeaveModel):
     """
-    Records information related to student leave requests.
-
-    'leave_from' and 'leave_to' store the start and end date of the leave request.
-    'date_of_application' stores the date when the leave request was applied.
-    'related_document' stores any related documents or notes for the leave request.
-    'place' stores the location where the leave is requested.
-    'reason' stores the reason for the leave request.
-    'leave_type' stores the type of leave from a dropdown.
+    Records PG student leave requests.
+    Inherits the 8 common fields from AbstractBaseLeaveModel (R6).
     """
     LEAVE_TYPES = (
         ('Casual', 'Casual'),
         ('Medical', 'Medical'),
         ('Vacation', 'Vacation'),
-        ('Duty', 'Duty')
-        
+        ('Duty', 'Duty'),
     )
-    
 
-
-    student_name = models.CharField(max_length=100)
-    roll_no = models.ForeignKey(ExtraInfo, on_delete=models.CASCADE)
+   
     programme = models.CharField(max_length=100)
     discipline = models.CharField(max_length=100)
     Semester = models.CharField(max_length=100)
-    date_from = models.DateField()
-    date_to = models.DateField()
-    date_of_application = models.DateField()
-    upload_file = models.FileField(blank=True)
-    address = models.CharField(max_length=100)
-    purpose = models.TextField()
     leave_type = models.CharField(max_length=20, choices=LEAVE_TYPES)
     ta_supervisor = models.CharField(max_length=100)
     mobile_no = models.CharField(max_length=100)
@@ -86,28 +83,17 @@ class LeavePG(models.Model):
     thesis_rejected = models.BooleanField()
     hod_approved = models.BooleanField()
     hod_rejected = models.BooleanField()
-    ta_supervisor=models.CharField(max_length=100)
-    thesis_supervisor=models.CharField(max_length=100)
-    hod=models.CharField(max_length=100)
-    
+    thesis_supervisor = models.CharField(max_length=100)
+    hod = models.CharField(max_length=100)
 
     class Meta:
-        db_table='LeavePG'
+        db_table = 'LeavePG'
 
 
 
 
 class LeavePGUpdTable(models.Model):
-    """
-    Records information related to student leave requests.
-
-    'leave_from' and 'leave_to' store the start and end date of the leave request.
-    'date_of_application' stores the date when the leave request was applied.
-    'related_document' stores any related documents or notes for the leave request.
-    'place' stores the location where the leave is requested.
-    'reason' stores the reason for the leave request.
-    'leave_type' stores the type of leave from a dropdown.
-    """
+    
     LEAVE_TYPES = (
         ('Casual', 'Casual'),
         ('Medical', 'Medical'),
@@ -241,7 +227,7 @@ class AssistantshipClaimFormStatusUpd(models.Model):
     half_day_leave = models.IntegerField(default=0)
     full_day_leave = models.IntegerField(default=0)
 
-    remark = models.TextField(default='')  # New field with an empty default value
+    remark = models.TextField(default='') 
 
     def clean(self):
         start_date = self.cleaned_data['start_date']

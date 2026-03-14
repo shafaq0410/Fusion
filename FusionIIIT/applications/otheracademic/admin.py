@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-# Register your models here.
+
 
 from applications.otheracademic.models import GraduateSeminarFormTable,LeaveFormTable,BonafideFormTableUpdated,AssistantshipClaimFormStatusUpd,NoDues,LeavePG,LeavePGUpdTable
 
